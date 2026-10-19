@@ -22,3 +22,9 @@ Thumbs.db
 # Test temp dirs
 llm-proxy-test-*
 .aider*
+
+# ZAP navigation generated state
+.zap/code.db
+.zap/code.db-shm
+.zap/code.db-wal
+.zap/project.json
