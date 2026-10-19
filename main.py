@@ -9,7 +9,7 @@ import uvicorn
 
 from config import ProxyConfig, get, set
 from config.loader import load_config, resolve_config_path
-from proxy.health import restart_health_probe, stop_health_probe, _current_report_value
+from proxy.health import restart_health_probe, stop_health_probe
 from adapters.base import close_http_client
 from proxy.process_manager import ProcessManager
 from proxy.reloadable import ConfigReloadableApp
