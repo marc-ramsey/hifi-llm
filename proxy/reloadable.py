@@ -60,8 +60,8 @@ class ConfigReloadableApp:
             self._app = create_app(self._config)
             self._initialized = True
             # Start the health probe now that we have a running event loop.
-            # If called before a loop existed (e.g. __init__), start_health_probe
-            # internally defers; here the loop is running so it starts immediately.
+            # The ASGI wrapper is only ever invoked from within the loop, so
+            # start_health_probe starts the task immediately.
             self._start_health_probe()
         return await self._app(scope, receive, send)
 

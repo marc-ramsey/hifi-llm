@@ -73,3 +73,33 @@ class TestRequestID:
         )
         assert resp.status_code == 200
         assert resp.headers["X-Request-ID"] == custom_id
+
+
+class TestInFlightGauge:
+    def test_gauge_present_in_output(self, client):
+        """The /metrics endpoint should expose the in-flight gauge."""
+        resp = client.get("/metrics")
+        text = resp.text
+        assert "# HELP proxy_requests_in_flight" in text
+        assert "# TYPE proxy_requests_in_flight gauge" in text
+        # The /metrics request counts itself as in-flight while it is served.
+        assert "proxy_requests_in_flight 1" in text
+
+    def test_counter_increments_and_decrements(self):
+        """started/finished keep an accurate running count."""
+        from proxy.metrics import MetricsStore
+
+        store = MetricsStore()
+        assert "proxy_requests_in_flight 0" in store.generate()
+
+        store.request_in_flight_started()
+        store.request_in_flight_started()
+        assert "proxy_requests_in_flight 2" in store.generate()
+
+        store.request_in_flight_finished()
+        assert "proxy_requests_in_flight 1" in store.generate()
+
+        # Never goes negative.
+        store.request_in_flight_finished()
+        store.request_in_flight_finished()
+        assert "proxy_requests_in_flight 0" in store.generate()

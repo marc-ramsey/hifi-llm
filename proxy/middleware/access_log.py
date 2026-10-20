@@ -39,24 +39,29 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         start = time.monotonic()
-        response = await call_next(request)
-        model = getattr(request.state, "_model", "") or ""
-        status = response.status_code if hasattr(response, "status_code") else 200
-        elapsed_ms = round((time.monotonic() - start) * 1000, 1)
-
-        # For streaming responses, elapsed_ms is only time-to-first-byte,
-        # which is still useful for monitoring proxy responsiveness.
-        log_entry = {
-            "request_id": get_request_id(request),
-            "method": request.method,
-            "path": request.url.path,
-            "status": status,
-            "duration_ms": elapsed_ms,
-            "model": model,
-        }
-        logger.info(json.dumps(log_entry, ensure_ascii=False))
-
         if self._metrics is not None:
-            self._metrics.record_request(request.url.path, status, elapsed_ms)
+            self._metrics.request_in_flight_started()
+        try:
+            response = await call_next(request)
+            model = getattr(request.state, "_model", "") or ""
+            status = response.status_code if hasattr(response, "status_code") else 200
+            elapsed_ms = round((time.monotonic() - start) * 1000, 1)
 
-        return response
+            # For streaming responses, elapsed_ms is only time-to-first-byte,
+            # which is still useful for monitoring proxy responsiveness.
+            log_entry = {
+                "request_id": get_request_id(request),
+                "method": request.method,
+                "path": request.url.path,
+                "status": status,
+                "duration_ms": elapsed_ms,
+                "model": model,
+            }
+            logger.info(json.dumps(log_entry, ensure_ascii=False))
+
+            if self._metrics is not None:
+                self._metrics.record_request(request.url.path, status, elapsed_ms)
+            return response
+        finally:
+            if self._metrics is not None:
+                self._metrics.request_in_flight_finished()

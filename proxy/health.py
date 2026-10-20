@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 # Shared mutable state — updated by the periodic probe task
 _current_report_value: HealthReport | None = None
 _health_task: asyncio.Task[None] | None = None
-_deferred_models: list[Any] | None = None  # models to probe when event loop starts
 _previous_status: dict[str, HealthStatus] | None = None  # name -> status for change detection
 
 
@@ -260,8 +259,9 @@ def start_health_probe(
 ) -> None:
     """Start the periodic health probe background task.
 
-    Must be called from within a running event loop (e.g. after app creation).
-    If called outside an event loop, defers to on-first-request via _models.
+    Must be called from within a running event loop.  Both callers run on the
+    main thread while the loop is running: the ASGI wrapper starts it on the
+    first request, and the SIGHUP handler restarts it mid-run.
 
     Args:
         models: List of ModelConfig objects to probe.
@@ -270,14 +270,6 @@ def start_health_probe(
     global _health_task
     if _health_task is not None and not _health_task.done():
         return  # already running
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        # No event loop — defer startup; the probe will start lazily on first health request
-        global _deferred_models
-        _deferred_models = models
-        logger.info("Health probe deferred until event loop starts (interval=%ds)", interval)
-        return
     _health_task = asyncio.create_task(_probe_loop(models, interval))
     logger.info("Health probe started (interval=%ds)", interval)
 

@@ -60,6 +60,8 @@ class MetricsStore:
         self._default_param_counts: dict[tuple[str, str], int] = defaultdict(int)
         # Track total requests for cleanup
         self._total_requests = 0
+        # Current number of requests being processed (the in-flight gauge)
+        self._in_flight = 0
 
     def record_request(self, path: str, status: int, duration_ms: float) -> None:
         """Record a completed request."""
@@ -76,6 +78,17 @@ class MetricsStore:
         """Record that ``default_params`` supplied *param* for *model*."""
         self._default_param_counts[(model, param)] += 1
 
+    def request_in_flight_started(self) -> None:
+        """Increment the in-flight request gauge (a request began)."""
+        with self._lock:
+            self._in_flight += 1
+
+    def request_in_flight_finished(self) -> None:
+        """Decrement the in-flight request gauge (a request completed)."""
+        with self._lock:
+            if self._in_flight > 0:
+                self._in_flight -= 1
+
     def generate(self) -> str:
         """Return metrics in Prometheus exposition format."""
         lines: list[str] = []
@@ -86,6 +99,7 @@ class MetricsStore:
             durations = {k: list(v) for k, v in self._durations.items()}
             rate_limit_counts = dict(self._rate_limit_counts)
             default_param_counts = dict(self._default_param_counts)
+            in_flight = self._in_flight
 
         # -- proxy_requests_total (counter) --
         lines.append("# HELP proxy_requests_total Total HTTP requests by path and status.")
@@ -152,10 +166,10 @@ class MetricsStore:
                 f'param="{_esc(param)}"}} {count}'
             )
 
-        # -- proxy_requests_in_flight (gauge) — placeholder
-        lines.append("# HELP proxy_requests_in_flight Current in-flight requests.")
+        # -- proxy_requests_in_flight (gauge) --
+        lines.append("# HELP proxy_requests_in_flight Current number of in-flight requests.")
         lines.append("# TYPE proxy_requests_in_flight gauge")
-        lines.append("proxy_requests_in_flight 0")
+        lines.append(f"proxy_requests_in_flight {in_flight}")
 
         return "\n".join(lines) + "\n"
 
