@@ -6,11 +6,87 @@ and correctly restart after SIGHUP config reload (Fix #1).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import signal
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
 
 import requests
+
+from config.schema import ModelConfig
+from proxy.health import collect_health, HealthStatus
+
+from .conftest import find_free_port
+
+
+# ── Auth-aware probe (regression: api_key must reach the health probe) ───────
+#
+# A backend like strata/corsair:8085 requires Authorization: Bearer on /v1/models.
+# Before the fix, _probe_single never sent the model's api_key, so every
+# auth-protected backend returned 401, was marked UNHEALTHY, and its models
+# showed as "unloaded" in /v1/models even though real chat completions worked.
+
+
+class _AuthRecordingHandler(BaseHTTPRequestHandler):
+    """Answers /v1/models only when a correct Bearer token is presented."""
+
+    required_key: str = ""
+
+    def do_GET(self):  # noqa: N802
+        if "/models" in self.path:
+            if self.headers.get("Authorization") == f"Bearer {self.required_key}":
+                body = json.dumps({
+                    "object": "list",
+                    "data": [{"id": "qwen4-35b", "object": "model", "created": 0}],
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                body = json.dumps({"error": {"message": "missing or wrong API key"}}).encode()
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, *args):  # type: ignore[override]
+        pass
+
+
+@pytest.fixture(scope="module")
+def auth_backend():
+    key = "strata-test-key"
+    _AuthRecordingHandler.required_key = key
+    port = find_free_port()
+    server = HTTPServer(("127.0.0.1", port), _AuthRecordingHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{port}", key
+    server.shutdown()
+
+
+class TestHealthProbeAuth:
+    def test_probe_is_healthy_when_key_sent(self, auth_backend):
+        url, key = auth_backend
+        mc = ModelConfig(name="strata-model", url=url, api_key=key)
+        report = asyncio.run(collect_health([mc]))
+        assert report.backends[0].status == HealthStatus.HEALTHY
+
+    def test_probe_is_unhealthy_without_key(self, auth_backend):
+        """Without the key the backend 401s — proves the key is what matters."""
+        url, _key = auth_backend
+        mc = ModelConfig(name="strata-model-nokey", url=url, api_key=None)
+        report = asyncio.run(collect_health([mc]))
+        assert report.backends[0].status == HealthStatus.UNHEALTHY
 
 
 class TestHealthProbe:

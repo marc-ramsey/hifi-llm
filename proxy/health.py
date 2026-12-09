@@ -86,6 +86,7 @@ async def _probe_single(
     url: str,
     timeout: float | httpx.Timeout = DEFAULT_TIMEOUT,
     verify_ssl: bool = True,
+    api_key: str | None = None,
 ) -> BackendHealth:
     """Probe a single backend and return its health state."""
     start = time.monotonic()
@@ -93,8 +94,14 @@ async def _probe_single(
         probe_client = client if verify_ssl else httpx.AsyncClient(verify=False)
         use_own_client = not verify_ssl
         try:
+            # Auth-protected backends (e.g. a strata/OpenAI gateway) reject an
+            # unauthenticated /v1/models with 401.  Without the model's api_key
+            # here the probe would always fail, marking a perfectly healthy
+            # backend as "unloaded" even though real requests succeed.  Send the
+            # same Bearer token the request path forwards.
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
             resp = await probe_client.get(
-                f"{url}/v1/models", timeout=_make_timeout(timeout),
+                f"{url}/v1/models", timeout=_make_timeout(timeout), headers=headers,
             )
         finally:
             if use_own_client:
@@ -156,7 +163,10 @@ async def collect_health(
         return HealthReport()
 
     async with httpx.AsyncClient(timeout=_make_timeout(timeout)) as client:
-        tasks = [_probe_single(client, m.name, m.url, timeout, verify_ssl=m.verify_ssl) for m in models]
+        tasks = [
+            _probe_single(client, m.name, m.url, timeout, verify_ssl=m.verify_ssl, api_key=m.api_key)
+            for m in models
+        ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
     backends = []
